@@ -188,10 +188,21 @@ def write_results(res, out_dir: Path, input_path: Path, root: Path, started: dat
 
     # ---- Report and reproducibility record ----
     (out_dir / "zprava.html").write_text(build_html(res, record, fw.saved, drift_figs), encoding="utf-8")
-    (out_dir / "reprodukovatelnost.json").write_text(json.dumps(record, ensure_ascii=False, indent=2, default=str),
-                                                     encoding="utf-8")
+    (out_dir / "reprodukovatelnost.json").write_text(
+        json.dumps(_json_safe(record), ensure_ascii=False, indent=2, default=str, allow_nan=False), encoding="utf-8")
     record["decision_rows"] = decision_rows(res, mirrors, drift_figs)
     return record
+
+
+def _json_safe(value):
+    """NaN/inf -> null, so the record is strict JSON (missing is not a number)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 # ---------------------------------------------------------------- selections
@@ -408,7 +419,8 @@ def build_workbook(res, record: dict) -> Workbook:
                     [[r["run"], r["compound"], r["model"], r["ref_rt"], r["sample_rt"], r["error"], r["extrapolated"],
                       r["landmark_left_out"]] for r in res.external_validation],
                     note="Body z ruční integrace (nevybrané tímto nástrojem). Je-li týž pík i orientačním bodem, "
-                         "model je odhadnut bez něj (jinak by model E měl na tomto bodě nulovou chybu).")
+                         "model je odhadnut bez něj (jinak by model E měl na tomto bodě nulovou chybu); pak může "
+                         "stát na menším počtu bodů než minimum modelu (stejně jako leave-one-out).")
 
     # ---- Similarity ----
     keys = ["run", "category", "independent", "status", "ref_rt", "sample_rt", "delta_rt", "delta_rt_corr_C",

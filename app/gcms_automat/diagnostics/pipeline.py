@@ -11,7 +11,7 @@ import numpy as np
 from ..analysis.cdf import Run
 from ..analysis.params import AnalysisParams
 from .drift_models import MODELS, RunModels, evaluate_run, fit_model
-from .matching import (STATUS_LABELS, USED_FOR_DRIFT, Decision, ISResult, LandmarkResult, ManualRecord, Pair,
+from .matching import (COPIED_FROM_IS, STATUS_LABELS, USED_FOR_DRIFT, Decision, ISResult, LandmarkResult, ManualRecord, Pair,
                        ReferenceEligibility, check_decision, decision_key, find_reference_is, locate_is,
                        manual_integration_pairs, match_landmarks, parse_key, reference_eligibility)
 from .order_sensitivity import OrderResult, run_order_sensitivity
@@ -99,6 +99,9 @@ def analyse(inputs: Inputs, runs: list[Run], progress=print) -> Results:
         elif parsed[2] != reference:
             warnings.append(f"Rozhodnutí {key} patří k referenci {parsed[2]}, teď je reference {reference}: nepoužito.")
 
+    eligibility = reference_eligibility(det, ref_peaks, P)
+    eligible = {id(e.peak) for e in eligibility if e.eligible}
+
     # ---- Internal standard ----
     ref_is, is_results = None, {}
     if math.isfinite(inputs.is_rt):
@@ -116,16 +119,24 @@ def analyse(inputs: Inputs, runs: list[Run], progress=print) -> Results:
                     warnings.append(f"Rozhodnutí {key}: {problem}, nepoužito.")
                     d = None
                 is_results[n] = locate_is(det, ref_is, n, P, d)
-                # The IS decision also holds for the IS peak as a landmark (unless the
-                # analyst decided that landmark row separately).
+                # The IS decision also holds for the IS peak as a landmark, but only if that
+                # peak may be a landmark at all (eligible; RT inside the landmark window) and
+                # the analyst has not decided that landmark row separately.
                 lm_key = decision_key(n, "landmark", ref_is)
-                if d is not None and lm_key not in decisions:
+                if d is not None and lm_key not in decisions and id(ref_is) in eligible and \
+                        check_decision(d, ref_is.rt, P.lm_search_min) is None:
                     decisions[lm_key] = Decision(lm_key, d.action, d.proposed_rt, d.corrected_rt,
-                                                 "převzato z rozhodnutí u IS", d.date)
+                                                 COPIED_FROM_IS, d.date)
 
     # ---- Landmarks ----
+    # IS decisions written for another IS peak (the IS RT was changed in the workbook).
+    if ref_is is not None:
+        for key in inputs.decisions:
+            parsed = parse_key(key)
+            if parsed and parsed[1] == "IS" and parsed[2] == reference and abs(parsed[3] - ref_is.rt) > 5e-4:
+                warnings.append(f"Rozhodnutí {key} patří k jinému píku IS ({parsed[3]:.3f} min), nepoužito.")
+
     progress("Páruji orientační body s referencí…")
-    eligibility = reference_eligibility(det, ref_peaks, P)
     landmarks = {}
     for n in others:
         lr = match_landmarks(det, eligibility, n, P, decisions)

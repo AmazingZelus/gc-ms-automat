@@ -582,3 +582,22 @@ def test_confirmed_proposal_is_not_independent_evidence():
     d = {target.key: Decision(target.key, "correct", corrected_rt=target.sample_rt)}
     p = next(p for p in landmarks(det, decisions=d).used() if p.key == target.key)
     assert pair_category(p) == ("ručně zadaná shoda", True)
+
+
+def test_confirmed_is_does_not_bypass_the_twin_rule_for_landmarks():
+    comps = distinct_compounds(10)
+    rts = reference_rts(10)
+    twin = Compound({m: v * (0.9 if i == 1 else 1.0) for i, (m, v) in enumerate(comps[6].spectrum.items())})
+    ref = drifted_run("ref", comps, rts, lambda t: 0.0, extra=[(twin, rts[6] + 0.2, HEIGHT, SIGMA)], seed=1)
+    s1 = drifted_run("s1", comps, rts, lambda t: 0.05, extra=[(twin, rts[6] + 0.25, HEIGHT, SIGMA)], seed=2)
+    runs = [ref, s1]
+    inp = Inputs([RunInfo("ref", "", is_reference=True), RunInfo("s1", "")], is_rt=rts[6],
+                 params=DiagnosticParams(n_permutations=0, n_height_draws=0))
+    res = analyse(inp, runs, progress=lambda m: None)
+    pair = res.is_results["s1"].pair
+    d = Decision(pair.key, "confirm", proposed_rt=pair.sample_rt)
+    inp.decisions = {pair.key: d}
+    res = analyse(inp, runs, progress=lambda m: None)
+    assert res.is_results["s1"].status == "manual"
+    assert all(abs(p.ref.rt - res.ref_is.rt) > 1e-9 for p in res.landmarks["s1"].used())
+    assert not any("navržená dvojice" in w for w in res.warnings)

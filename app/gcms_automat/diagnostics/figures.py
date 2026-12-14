@@ -12,7 +12,15 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-import matplotlib
+import os
+
+from ..paths import RUNTIME_DIR
+
+# matplotlib keeps a font cache: inside the application folder, never the home folder
+# (CLAUDE.md rule 2). Must be set before matplotlib is imported.
+os.environ.setdefault("MPLCONFIGDIR", str(RUNTIME_DIR / "matplotlib"))
+
+import matplotlib  # noqa: E402
 
 matplotlib.use("Agg")  # no screen needed; must be set before pyplot is imported
 import matplotlib.pyplot as plt  # noqa: E402

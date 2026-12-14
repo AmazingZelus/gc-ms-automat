@@ -53,6 +53,8 @@ IS_STATUS_LABELS = {
     "rejected": "ručně zamítnutý",
     "non_match": "ručně: není IS",
 }
+# Note on a landmark decision copied from the IS decision of the same peak.
+COPIED_FROM_IS = "převzato z rozhodnutí u IS"
 # Czech names of the analyst's actions (for outputs).
 ACTION_LABELS = {"confirm": "potvrdit", "reject": "zamítnout", "non_match": "není shoda", "correct": "opravit"}
 # Statuses whose pairs are used to estimate drift.
@@ -347,8 +349,12 @@ def _apply_decisions(det: Detector, result: LandmarkResult, eligibility: list[Re
         parsed = parse_key(key)
         if parsed is None or parsed[0] != run or parsed[1] != "LM":
             continue
+        reference_run = eligibility[0].peak.run if eligibility else None
+        if parsed[2] != reference_run:
+            continue   # decision for another reference: reported once by the pipeline
+        copied = d.note == COPIED_FROM_IS
         ref = by_ref_rt.get(f"{parsed[3]:.3f}")
-        if ref is None or ref.run != parsed[2]:
+        if ref is None:
             result.warnings.append(f"Rozhodnutí {key}: referenční pík už neexistuje (jiná reference nebo "
                                    "změněné parametry?), nepoužito.")
             continue
@@ -361,7 +367,8 @@ def _apply_decisions(det: Detector, result: LandmarkResult, eligibility: list[Re
             status = "rejected" if d.action == "reject" else "non_match"
             target = main[0] if main else nearest_pair(result, ref, d.proposed_rt)
             if target is None:
-                result.warnings.append(f"Rozhodnutí {key}: navržená dvojice už neexistuje, nepoužito.")
+                if not copied:   # an IS decision without a landmark pair needs no warning
+                    result.warnings.append(f"Rozhodnutí {key}: navržená dvojice už neexistuje, nepoužito.")
                 continue
             target.status, target.reason, target.decision = status, "ruční rozhodnutí", d
             continue
