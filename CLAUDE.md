@@ -28,6 +28,11 @@ app/gcms_automat/analysis/    VÝPOČTY (bez webového kódu): cdf.py čtení AI
 app/gcms_automat/session.py   stav aplikace (soubory, alkany, parametry, výsledek) + JSON pro UI
 app/gcms_automat/api_analysis.py  JSON API výpočtu (/api/files, /api/run, /api/edit, …)
 app/gcms_automat/static/      HTML/JS/CSS – vše lokálně, žádné CDN (plot.js = vlastní kreslení na canvas)
+app/diagnostika.py            start diagnostického nástroje (diagnostika.bat); samostatný, jen čte data
+app/gcms_automat/diagnostics/ diagnostika posunu RT a shody spekter: peaks (detekce = produkční funkce + čistota píku),
+                              matching (IS, orientační body), drift_models (A–E, leave-one-out), order_sensitivity
+                              (citlivost align_peaks), workbook_io (vstup.xlsx), report + figures (výstupy).
+                              Produkční kód z tohoto balíčku NIKDY neimportuje.
 tests/synthetic.py            syntetické běhy se známými píky (Gauss: plocha = H·S·σ·√(2π)·60)
 tools/build_portable.py       sestavení ZIPu (embeddable Python + zamčené balíčky)
 tools/smoke_test.ps1          test hotového ZIPu na Windows (spouští ho CI)
@@ -88,6 +93,16 @@ Proč takto: Flask + waitress + čisté HTML/JS je nejjednodušší spolehlivá 
 - **Shoda spekter v tabulce** = nejhorší shoda mezi vzorky, kde má řádek plochu (ND se nepočítá).
 - **Průměry paralelek** (export): jen když je látka ve VŠECH paralelkách skupiny, jinak chybějící (pravidlo uživatelky). SD výběrová (n − 1).
 - Testy obsahují i chvostující píky (EMG), shluky na driftující baseline, malé píky vedle velkých a náhodné sekvence úprav (fuzz test, že se okna nikdy nepřekryjí). Při změně metody tyhle testy nesmí povolit.
+
+## Diagnostický nástroj (Stage 2, prosinec 2026)
+
+- Návrh a rozhodnutí D1–D11: Claude Doc „GC-MS alignment diagnostic tool: Stage 1 design proposal“. Quest A (korekce RT kotvami v produkci) čeká, dokud uživatelka neposoudí výsledky diagnostiky na reálných datech.
+- Nemění produkční zarovnání ani výchozí parametry. `align_peaks` se volá beze změny, mění se jen vstupy (pořadí, výšky, sada záznamů, diagnosticky korigované RT).
+- Všechny prahy diagnostiky jsou provizorní (status v `diagnostics/params.py`), nastavitelné ve `vstup.xlsx`.
+- Stav dvojice: jen ruční „není shoda“ znamená různé látky; zamítnutí algoritmem znamená jen nedostatek důkazů.
+- Modely korekce se porovnávají na společných validačních bodech (leave-one-out), ne na kalibračních bodech.
+- Výjimka z pravidla 3: vážená nejdelší rostoucí posloupnost (`matching._enforce_order`) je vlastní krátká funkce, žádná zavedená knihovna ji nemá (schváleno, D11).
+- Složka `diagnostika/` (reálná měření) je v `.gitignore`.
 
 ## Známá omezení ukončování (vyřešit, než aplikace začne držet data v paměti)
 
