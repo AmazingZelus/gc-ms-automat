@@ -2,7 +2,7 @@
 
 Aplikace pro zpracování dat z GC-MS. Běží na vašem počítači, **nic se neinstaluje** a **funguje úplně bez internetu**. Ovládá se v prohlížeči, ale data nikam neodcházejí.
 
-> **Stav (verze 0.3):** načtení CDF, zarovnání píků, integrace, RI, tabulka výsledků s ručními úpravami a export do Excelu.
+> **Stav (verze 0.3):** načtení CDF, zarovnání píků, integrace, RI, tabulka výsledků s ručními úpravami, export do Excelu a samostatná diagnostika posunu RT (`diagnostika.bat`).
 
 ## Co potřebujete
 
