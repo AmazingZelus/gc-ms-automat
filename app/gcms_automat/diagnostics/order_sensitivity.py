@@ -193,8 +193,14 @@ def run_order_sensitivity(det: Detector, names: list[str], rt_tolerance: float, 
             rt = probe.peak[k].rt
             return float(fitted.correct(np.array([rt]))[0]) if fitted is not None and fitted.supported else rt
         c = compare(base, probe.align(names, rt=corrected), f"korigované RT – model {model}", "korekce RT")
+        notes = []
         if uncorrected:
-            c.note = f"bez korekce (model nepodporován): {len(uncorrected)} záznamů"
+            notes.append(f"bez korekce (model nepodporován): {len(uncorrected)} záznamů")
+        extrapolated = sum(1 for k in probe.keys if k[0] in corrections and corrections[k[0]][model].supported
+                           and corrections[k[0]][model].extrapolated(np.array([probe.peak[k].rt]))[0])
+        if extrapolated:
+            notes.append(f"{extrapolated} píků mimo krajní orientační body (extrapolace)")
+        c.note = "; ".join(notes)
         conditions.append(c)
 
     return OrderResult(base, conditions, group_stats(det, probe, base, rt_tolerance),

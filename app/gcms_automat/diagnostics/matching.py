@@ -102,12 +102,44 @@ class Pair:
     @property
     def key(self) -> str:
         """Key of the decision row in the input workbook."""
-        return decision_key(self.run, self.kind, self.ref.rt)
+        return decision_key(self.run, self.kind, self.ref)
 
 
-def decision_key(run: str, kind: str, ref_rt: float) -> str:
-    """Stable decision key: run | kind | reference RT (3 decimals)."""
-    return f"{run}|IS" if kind == "is" else f"{run}|LM|{ref_rt:.3f}"
+def decision_key(run: str, kind: str, ref: DPeak) -> str:
+    """Stable decision key: run | IS or LM | reference run | reference RT (3 decimals).
+
+    The reference run and RT are part of the key, so a decision made for one
+    reference (or for one IS) is never applied to another.
+    """
+    return f"{run}|{'IS' if kind == 'is' else 'LM'}|{ref.run}|{ref.rt:.3f}"
+
+
+def parse_key(key: str) -> tuple[str, str, str, float] | None:
+    """(run, IS|LM, reference run, reference RT) or None for an unknown format."""
+    parts = key.split("|")
+    if len(parts) != 4 or parts[1] not in ("IS", "LM"):
+        return None
+    try:
+        return parts[0], parts[1], parts[2], float(parts[3])
+    except ValueError:
+        return None
+
+
+def check_decision(d: Decision, ref_rt: float, window: float) -> str | None:
+    """Why a decision cannot be applied (Czech), or None if it is plausible.
+
+    A confirmed or corrected RT must be a number inside the search window around the
+    reference RT; otherwise a typo (e.g. 1.5 instead of 14.5) would silently create a
+    wrong pair that can push correct landmarks out of the elution order.
+    """
+    if d.action not in ("confirm", "correct"):
+        return None
+    rt = d.corrected_rt if d.action == "correct" else d.proposed_rt
+    if not math.isfinite(rt):
+        return "chybí RT vzorku"
+    if abs(rt - ref_rt) > window:
+        return f"RT {rt:.3f} min je dál než ±{window:g} min od reference {ref_rt:.3f} min"
+    return None
 
 
 # ---------------------------------------------------------------- internal standard
@@ -137,7 +169,7 @@ def locate_is(det: Detector, ref_is: DPeak, run: str, params: DiagnosticParams,
     The nearest peak in RT is never preferred by default: RT only bounds the window.
     """
     peaks = det.runs[run].peaks
-    window = [p for p in peaks if abs(p.rt - ref_is.rt) <= params.is_search_min]
+    window = [p for p in peaks if not p.is_co2 and abs(p.rt - ref_is.rt) <= params.is_search_min]
     scored = sorted(((p, det.sim(ref_is.spectrum, p.spectrum)) for p in window), key=lambda c: -c[1])
     best = scored[0] if scored else None
     second = scored[1][1] if len(scored) > 1 else math.nan
@@ -244,7 +276,6 @@ def match_landmarks(det: Detector, eligibility: list[ReferenceEligibility], run:
     7. local-consistency flag "suspect" (flag only)
     """
     refs = [e.peak for e in eligibility if e.eligible]
-    all_refs = [e.peak for e in eligibility if not e.peak.is_co2]
     sample = [p for p in det.runs[run].peaks if not p.is_co2]
     result = LandmarkResult(run, [])
 
@@ -273,10 +304,11 @@ def match_landmarks(det: Detector, eligibility: list[ReferenceEligibility], run:
     for (i, j), value in sorted(sims.items()):
         r, s = refs[i], sample[j]
         if assigned.get(i) == j:
-            # Competitors: other sample peaks in r's window, other reference peaks in s's window.
-            others = [sims[(i, k)] for k in range(len(sample)) if k != j and (i, k) in sims]
-            others += [det.sim(q.spectrum, s.spectrum) for q in all_refs
-                       if q is not r and abs(q.rt - s.rt) <= params.lm_search_min]
+            # Competitors: other sample peaks in r's window and other ELIGIBLE reference peaks
+            # in s's window, counted only if they pass the mandatory criteria themselves
+            # (similarity, S/N): a candidate the gate rejected cannot demote a pair.
+            others = [sims[(i, k)] for k in range(len(sample)) if k != j and (i, k) in sims and admissible(i, k)]
+            others += [sims[(k, j)] for k in range(len(refs)) if k != i and (k, j) in sims and admissible(k, j)]
             comp = max(others, default=math.nan)
             pair = Pair(run, "landmark", r, s, s.rt, value, "accepted", competitor_similarity=comp)
             if math.isfinite(comp) and value - comp < params.lm_min_margin:
@@ -312,12 +344,17 @@ def _apply_decisions(det: Detector, result: LandmarkResult, eligibility: list[Re
     """Apply confirm / reject / non-match / correct decisions to the run's pairs."""
     by_ref_rt = {f"{e.peak.rt:.3f}": e.peak for e in eligibility}
     for key, d in decisions.items():
-        parts = key.split("|")
-        if len(parts) != 3 or parts[0] != run or parts[1] != "LM":
+        parsed = parse_key(key)
+        if parsed is None or parsed[0] != run or parsed[1] != "LM":
             continue
-        ref = by_ref_rt.get(parts[2])
-        if ref is None:
-            result.warnings.append(f"Rozhodnutí {key}: referenční pík už neexistuje (změněné parametry?), nepoužito.")
+        ref = by_ref_rt.get(f"{parsed[3]:.3f}")
+        if ref is None or ref.run != parsed[2]:
+            result.warnings.append(f"Rozhodnutí {key}: referenční pík už neexistuje (jiná reference nebo "
+                                   "změněné parametry?), nepoužito.")
+            continue
+        problem = check_decision(d, ref.rt, params.lm_search_min)
+        if problem:
+            result.warnings.append(f"Rozhodnutí {key}: {problem}, nepoužito.")
             continue
         main = [p for p in result.pairs if p.ref is ref and p.status in ("accepted", "uncertain")]
         if d.action in ("reject", "non_match"):
@@ -359,8 +396,28 @@ def _enforce_order(result: LandmarkResult) -> None:
     used = result.used()
     if len(used) < 2:
         return
-    weight = [1e6 if p.status in ("manual", "corrected") else (p.similarity if math.isfinite(p.similarity) else 0.0)
-              for p in used]
+    sims = [p.similarity if math.isfinite(p.similarity) else 0.0 for p in used]
+    manual = [p.status in ("manual", "corrected") for p in used]
+    keep = _longest_order_consistent(used, [1e6 if m else w for m, w in zip(manual, sims)])
+    # The same check with manual pairs weighted like automatic ones shows whether the
+    # analyst's points are what pushes automatic landmarks out (a typo in an RT, say).
+    neutral = _longest_order_consistent(used, [1.0 if m else w for m, w in zip(manual, sims)])
+    pushed = sum(1 for i in range(len(used)) if i not in keep and not manual[i]) - \
+        sum(1 for i in range(len(used)) if i not in neutral and not manual[i])
+    if any(manual) and pushed > 0:
+        result.warnings.append(f"{result.run}: ruční body vyřadily {pushed} automatických bodů jako konflikt "
+                               "pořadí eluce. Zkontrolujte ručně zadaná RT.")
+    for i, p in enumerate(used):
+        if i in keep:
+            continue
+        if p.status in ("manual", "corrected"):
+            result.warnings.append(f"Ruční body v {result.run} si odporují v pořadí eluce (u {p.ref.rt:.3f} min).")
+            continue
+        p.status, p.reason = "order_conflict", "porušuje pořadí eluce ostatních bodů"
+
+
+def _longest_order_consistent(used: list[Pair], weight: list[float]) -> set[int]:
+    """Indices of the max-weight subset whose sample RTs increase with reference RT."""
     best = list(weight)
     prev = [-1] * len(used)
     for i in range(len(used)):
@@ -372,13 +429,7 @@ def _enforce_order(result: LandmarkResult) -> None:
     while i >= 0:
         keep.add(i)
         i = prev[i]
-    for i, p in enumerate(used):
-        if i in keep:
-            continue
-        if p.status in ("manual", "corrected"):
-            result.warnings.append(f"Ruční body v {result.run} si odporují v pořadí eluce (u {p.ref.rt:.3f} min).")
-            continue
-        p.status, p.reason = "order_conflict", "porušuje pořadí eluce ostatních bodů"
+    return keep
 
 
 def flag_suspects(used: list[Pair], params: DiagnosticParams) -> None:

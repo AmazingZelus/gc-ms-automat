@@ -32,7 +32,7 @@ from ..export import RECORDED_LIBRARIES
 from ..xlsx_export import methods_table, safe_text
 from . import figures as F
 from .drift_models import MODEL_NAMES, MODELS
-from .matching import ACTION_LABELS, IS_STATUS_LABELS, STATUS_LABELS, USED_FOR_DRIFT, Pair
+from .matching import ACTION_LABELS, IS_STATUS_LABELS, STATUS_LABELS, USED_FOR_DRIFT, Pair, decision_key
 from .params import DIAG_PARAMETERS
 
 TOOL_NAME = "Diagnostika posunu RT a shody spekter"
@@ -230,7 +230,7 @@ def decision_rows(res, mirrors: dict, drift_figs: dict) -> list[dict]:
         if p is None and r.candidates:
             peak, sim = r.candidates[0]
             p = Pair(n, "is", res.ref_is, peak, peak.rt, sim, r.status)
-        rows.append({"key": f"{n}|IS", "run": n, "type": "IS", "ref_rt": res.ref_is.rt,
+        rows.append({"key": decision_key(n, "is", res.ref_is), "run": n, "type": "IS", "ref_rt": res.ref_is.rt,
                      "sample_rt": p.sample_rt if p else None, "delta_rt": p.delta_rt if p else None,
                      "similarity": p.similarity if p else None, "snr": p.sample.snr if p and p.sample else None,
                      "status": IS_STATUS_LABELS.get(r.status, r.status), "reason": r.reason,
@@ -404,10 +404,11 @@ def build_workbook(res, record: dict) -> Workbook:
                                     "Extrapolace", "Společný bod"], rows, formats={3: rt4, 4: rt4, 5: rt4})
     if res.external_validation:
         write_table(wb, "Nezávislá validace", ["Záznam", "Látka", "Model", "RT reference [min]", "RT vzorku [min]",
-                                              "Chyba [min]", "Extrapolace"],
-                    [[r["run"], r["compound"], r["model"], r["ref_rt"], r["sample_rt"], r["error"], r["extrapolated"]]
-                     for r in res.external_validation],
-                    note="Body z ruční integrace (nevybrané tímto nástrojem), modely odhadnuté na všech orientačních bodech.")
+                                              "Chyba [min]", "Extrapolace", "Bod vynechán z modelu"],
+                    [[r["run"], r["compound"], r["model"], r["ref_rt"], r["sample_rt"], r["error"], r["extrapolated"],
+                      r["landmark_left_out"]] for r in res.external_validation],
+                    note="Body z ruční integrace (nevybrané tímto nástrojem). Je-li týž pík i orientačním bodem, "
+                         "model je odhadnut bez něj (jinak by model E měl na tomto bodě nulovou chybu).")
 
     # ---- Similarity ----
     keys = ["run", "category", "independent", "status", "ref_rt", "sample_rt", "delta_rt", "delta_rt_corr_C",
@@ -442,7 +443,8 @@ def build_workbook(res, record: dict) -> Workbook:
                                           "Medián shody", "Referenční pík", "Šum CO₂ (v produkci vyřazen)", "Členové"],
                 [[r[k] for k in g_keys] for r in res.order.group_stats],
                 note=f"Výchozí běh stávajícího zarovnání (tolerance ±{res.inputs.analysis_params.rt_tolerance_min:g} min). "
-                     "Překročení tolerance je pozorování, ne automaticky chyba.",
+                     "Překročení tolerance je pozorování, ne automaticky chyba: algoritmus porovnává s průběžným "
+                     "průměrem skupiny, takže rozpětí až asi 2× tolerance je u něj očekávatelné.",
                 formats={3: rt4, 4: rt4, 5: rt4, 6: rt4, 7: rt4})
     write_table(wb, "Rozdělené skupiny", ["Skupina A", "Skupina B", "RT A [min]", "RT B [min]", "ΔRT [min]",
                                           "Shoda spekter", "Záznamů A", "Záznamů B", "Zablokováno"],
@@ -461,9 +463,12 @@ LIMITATIONS = [
     "Korespondence píků je předpokládaná, nejde o identifikaci látek.",
     "Všechny prahy nástroje jsou provizorní výchozí hodnoty, ne ověřené vědecké konstanty.",
     "Orientační body jsou čisté píky s vysokým S/N; posun koeluujících nebo malých píků může být jiný.",
-    "Shoda spekter automatických bodů je kruhová (vybrány podle shody); nezávislé jsou jen ruční a ruční integrace.",
+    "Shoda spekter automatických bodů je kruhová (vybrány podle shody).",
     "Syntetické testy ověřují výpočty, ne analytickou validitu.",
-    "Ruční integrace je nezávislý důkaz, ne jediná objektivní pravda.",
+    "Ruční integrace je nezávislý důkaz, ne jediná objektivní pravda; pokud vznikla s pomocí automatického "
+    "zarovnání, není nezávislá na shodě spekter úplně.",
+    "Ručně potvrzené návrhy programu se počítají mezi kruhové (vybrané podle shody); nezávislé jsou jen ručně "
+    "zadaná RT a ruční integrace.",
 ]
 
 
@@ -500,6 +505,7 @@ def build_html(res, record: dict, figs: list[tuple[str, str]], drift_figs: dict)
     for n, rm in res.models.items():
         b = _best_model(rm)
         best[b] = best.get(b, 0) + 1
+    n_common = [rm.common_points for rm in res.models.values()]
     cats = {}
     for c in res.order.conditions:
         cats.setdefault(c.category, []).append(c)
@@ -517,6 +523,8 @@ def build_html(res, record: dict, figs: list[tuple[str, str]], drift_figs: dict)
         "Vnitřní standard: " + (", ".join(f"{k}: {v}" for k, v in is_counts.items()) if is_counts else "nezadán."),
         "Model s nejmenší průměrnou chybou na společných bodech (počet záznamů): " +
         ", ".join(f"{e(MODEL_NAMES.get(k, k))}: {v}" for k, v in sorted(best.items())) +
+        (f" (společných validačních bodů na záznam: medián {int(np.median(n_common))}, min. {min(n_common)})"
+         if n_common else "") +
         f". Interval mezi skeny je {scan_min:.4f} min; menší rozdíly jsou na hranici rozlišení dat.",
         "Stávající zarovnání, nejmenší ARI podle kategorie: " +
         "; ".join(f"{e(k)}: {min((c.ari for c in v if math.isfinite(c.ari)), default=math.nan):.3f} "

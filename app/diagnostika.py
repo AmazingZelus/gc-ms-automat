@@ -22,7 +22,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from gcms_automat import APP_NAME, __version__  # noqa: E402
-from gcms_automat.paths import EXPORTS_DIR, ROOT_DIR  # noqa: E402
+from gcms_automat.paths import EXPORTS_DIR, ROOT_DIR, RUNTIME_DIR  # noqa: E402
+
+# matplotlib keeps a font cache; without this it would write into the user's home
+# folder (CLAUDE.md rule 2: write only inside the application folder).
+os.environ.setdefault("MPLCONFIGDIR", str(RUNTIME_DIR / "matplotlib"))
 
 DEFAULT_DIR = ROOT_DIR / "diagnostika"
 
@@ -58,14 +62,14 @@ def main(argv: list[str] | None = None) -> int:
     from gcms_automat.analysis.cdf import read_cdf
     from gcms_automat.diagnostics.pipeline import analyse
     from gcms_automat.diagnostics.report import write_results
-    from gcms_automat.diagnostics.workbook_io import (CDF_SUFFIXES, add_new_files, create_template, read_inputs,
+    from gcms_automat.diagnostics.workbook_io import (CDF_SUFFIX, add_new_files, create_template, read_inputs,
                                                      write_back)
 
     folder: Path = args.folder
     data_dir = folder / "data"
     input_path = folder / "vstup.xlsx"
     data_dir.mkdir(parents=True, exist_ok=True)
-    cdf_names = sorted(p.name for p in data_dir.iterdir() if p.suffix in CDF_SUFFIXES)
+    cdf_names = sorted(p.name for p in data_dir.iterdir() if p.suffix.lower() == CDF_SUFFIX)
 
     # ---- First start: create the input workbook ----
     if not input_path.exists():

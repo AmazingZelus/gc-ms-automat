@@ -493,3 +493,92 @@ def test_parameter_input_validation():
     assert p.lm_min_similarity == 0.95 and p.save_svg is True and p.rt_error_brackets == [0.01, 0.05]
     assert p.is_search_min == DiagnosticParams().is_search_min and p.lm_min_snr == DiagnosticParams().lm_min_snr
     assert len(rejected) == 2
+
+
+# ---------------------------------------------------------------- regressions from the independent review
+def test_competitor_failing_the_criteria_does_not_demote_a_pair():
+    # Accepted 0.95; competitors 0.88 (fails similarity) and 0.94 with S/N 3 (fails S/N).
+    ref = [_peak("ref", 0, 5.00, 1)]
+    weak = _peak("s1", 2, 5.12, 13)
+    weak.snr = 3.0
+    smp = [_peak("s1", 0, 5.05, 11), _peak("s1", 1, 5.08, 12), weak]
+    det = _FakeDet(ref, smp, {(1, 11): 0.95, (1, 12): 0.88, (1, 13): 0.94, (1, 1): 1})
+    lr = match_landmarks(det, reference_eligibility(det, ref, P), "s1", P, {})
+    assert [p.status for p in lr.pairs if p.sample.rt == 5.05] == ["accepted"]
+
+
+def test_admissible_competitor_still_makes_a_pair_uncertain():
+    ref = [_peak("ref", 0, 5.00, 1)]
+    smp = [_peak("s1", 0, 5.05, 11), _peak("s1", 1, 5.08, 12)]
+    det = _FakeDet(ref, smp, {(1, 11): 0.97, (1, 12): 0.93, (1, 1): 1})
+    lr = match_landmarks(det, reference_eligibility(det, ref, P), "s1", P, {})
+    assert [p.status for p in lr.pairs if p.sample.rt == 5.05] == ["uncertain"]
+
+
+def _is_inputs(runs, rts, decisions=None, **kw):
+    return Inputs([RunInfo(r.name, "", is_reference=(r.name == "ref")) for r in runs], is_rt=rts[6],
+                  params=DiagnosticParams(n_permutations=0, n_height_draws=0, **kw), decisions=decisions or {})
+
+
+def test_is_decision_also_removes_the_is_landmark_from_drift():
+    runs, _, rts = run_set(lambda t: 0.05, n_samples=1)
+    res = analyse(_is_inputs(runs, rts), runs, progress=lambda m: None)
+    key = next(r for r in [res.is_results["s1"]]).pair.key
+    d = Decision(key, "non_match", proposed_rt=res.is_results["s1"].pair.sample_rt)
+    res = analyse(_is_inputs(runs, rts, {key: d}), runs, progress=lambda m: None)
+    assert res.is_results["s1"].status == "non_match"
+    assert all(abs(p.ref.rt - res.ref_is.rt) > 1e-9 for p in res.landmarks["s1"].used())
+
+
+def test_stale_or_implausible_decisions_are_not_applied():
+    runs, _, rts = run_set(lambda t: 0.05, n_samples=1)
+    res = analyse(_is_inputs(runs, rts), runs, progress=lambda m: None)
+    old_key = res.is_results["s1"].pair.key
+    # 1. The IS was moved to another compound: the old confirmation no longer matches.
+    moved = Inputs(res.inputs.runs, is_rt=rts[2], params=res.inputs.params,
+                   decisions={old_key: Decision(old_key, "confirm", proposed_rt=rts[6] + 0.05)})
+    res2 = analyse(moved, runs, progress=lambda m: None)
+    assert res2.is_results["s1"].status == "accepted"            # automatic, not "manual"
+    # 2. A typo (1.5 instead of ~14) and a missing RT are refused with a warning.
+    target = res.landmarks["s1"].used()[8]
+    bad = {target.key: Decision(target.key, "correct", corrected_rt=1.5)}
+    lr = landmarks(detect(runs), decisions=bad)
+    assert len(lr.used()) == len(res.landmarks["s1"].used()) and any("nepoužito" in w for w in lr.warnings)
+    nan = {target.key: Decision(target.key, "confirm")}
+    lr = landmarks(detect(runs), decisions=nan)
+    assert len(lr.used()) == len(res.landmarks["s1"].used()) and any("chybí RT" in w for w in lr.warnings)
+
+
+def test_manual_point_pushing_landmarks_out_of_order_is_warned():
+    det = detect(run_set(lambda t: 0.05, n_samples=1)[0])
+    wide = DiagnosticParams(lm_search_min=3.0)
+    target = landmarks(det, params=wide).used()[6]
+    # Inside the (wide) window, but 2.6 min later = after the next two landmarks (spacing 1.23 min).
+    d = {target.key: Decision(target.key, "correct", corrected_rt=target.ref.rt + 2.6)}
+    lr = landmarks(det, params=wide, decisions=d)
+    assert sum(p.status == "order_conflict" for p in lr.pairs) == 2
+    assert any("ruční body vyřadily 2" in w for w in lr.warnings)
+
+
+def test_independent_validation_leaves_the_landmark_out():
+    runs, _, rts = run_set(lambda t: 0.02 + 0.01 * t + 0.01 * math.sin(t), n_samples=1)
+    det = detect(runs)
+    k = det.runs["ref"].peaks[5]
+    s = min(det.runs["s1"].peaks, key=lambda p: abs(p.rt - k.rt - 0.05))
+    inp = Inputs([RunInfo("ref", "", is_reference=True), RunInfo("s1", "")],
+                 params=DiagnosticParams(n_permutations=0, n_height_draws=0),
+                 manual=[ManualRecord("X", "ref", k.rt), ManualRecord("X", "s1", s.rt)])
+    res = analyse(inp, runs, progress=lambda m: None)
+    e_rows = [r for r in res.external_validation if r["model"] == "E"]
+    assert e_rows and e_rows[0]["landmark_left_out"] and abs(e_rows[0]["error"]) > 1e-6
+
+
+def test_confirmed_proposal_is_not_independent_evidence():
+    det = detect(run_set(lambda t: 0.05)[0])
+    target = landmarks(det).used()[2]
+    d = {target.key: Decision(target.key, "confirm", proposed_rt=target.sample_rt)}
+    p = next(p for p in landmarks(det, decisions=d).used() if p.key == target.key)
+    assert p.status == "manual" and pair_category(p)[1] is False
+    d = {target.key: Decision(target.key, "correct", corrected_rt=target.sample_rt)}
+    p = next(p for p in landmarks(det, decisions=d).used() if p.key == target.key)
+    assert pair_category(p) == ("ručně zadaná shoda", True)

@@ -114,7 +114,10 @@ def drift_run(fw: FigureWriter, res, run: str) -> str:
     ax.set_title(f"Posun RT vůči referenci {res.reference}: {title}", loc="left", fontsize=10)
     ax.set_xlabel(RT_LABEL)
     ax.set_ylabel(DRT_LABEL)
-    ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=7.5)
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=7.5)
+    if not used:
+        ax.text(0.5, 0.5, "žádné použitelné orientační body", transform=ax.transAxes, ha="center", color=MUTED)
     fig.text(0.01, -0.03, "Tečkovaně = extrapolace mimo krajní orientační body.",
              fontsize=7, color=MUTED)
     return fw.save(fig, f"drift_{safe_name(run)}", f"Posun RT v záznamu {run}")
@@ -172,9 +175,10 @@ def is_vs_date(fw: FigureWriter, res) -> str | None:
     for xi, n in zip(x, runs):
         r = res.is_results[n]
         if r.pair is None:
-            ax.annotate("chybí", (xi, 0), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=7,
-                        color=MUTED)
-            ax.scatter([xi], [0], marker="x", color=MUTED, s=30)
+            # No value: marked on the x axis itself, never drawn as dRT = 0 (missing is not zero).
+            ax.scatter([xi], [0.02], marker="x", color=MUTED, s=30, transform=ax.get_xaxis_transform(), clip_on=False)
+            ax.annotate(IS_STATUS_LABELS.get(r.status, r.status).split(" (")[0], (xi, 0.02), xycoords=ax.get_xaxis_transform(),
+                        xytext=(0, 7), textcoords="offset points", ha="center", fontsize=6.5, color=MUTED)
             continue
         ok = r.status in USED_FOR_DRIFT
         ax.scatter([xi], [r.pair.delta_rt], marker="*", s=120, color=AQUA if ok else "white", edgecolor=AQUA, lw=1.2)
@@ -186,7 +190,7 @@ def is_vs_date(fw: FigureWriter, res) -> str | None:
     else:
         ax.set_xticks(x)
         ax.set_xticklabels(runs, rotation=60, ha="right", fontsize=6.5)
-    ax.set_title("Vnitřní standard: posun RT podle data měření (plná hvězda = potvrzen, prázdná = nejistý)",
+    ax.set_title("Vnitřní standard: posun RT podle data (plná hvězda = potvrzen, prázdná = nejistý, × = bez hodnoty)",
                  loc="left", fontsize=10)
     ax.set_xlabel(xlabel)
     ax.set_ylabel("ΔRT vnitřního standardu [min]")
@@ -261,22 +265,32 @@ def loo_residuals(fw: FigureWriter, res) -> str:
 
 
 def model_comparison(fw: FigureWriter, res) -> str:
-    """Mean |error| on the COMMON validation points per run and model (strip plot)."""
+    """Mean |error| on the COMMON validation points per run and model (strip plot).
+
+    Only runs in which every shown model is supported, so each model is summarised
+    over the same runs. Model B is shown only if it is supported in those runs too.
+    """
     fig, ax = plt.subplots(figsize=(8, 3.8))
+    def ok(rm, models):
+        return all(r["supported"] and r["common"]["n"] > 0 for r in rm.summary if r["model"] in models)
+    shown = ("A", "B", "C", "D", "E")
+    runs = [rm for rm in res.models.values() if ok(rm, shown)]
+    if not runs:
+        shown = ("A", "C", "D", "E")
+        runs = [rm for rm in res.models.values() if ok(rm, shown)]
     rng = np.random.default_rng(0)   # jitter only (display), fixed for reproducible figures
     ticks = []
-    for i, m in enumerate(("A", "B", "C", "D", "E")):
-        values = [row["common"]["mean_abs"] for rm in res.models.values() for row in rm.summary
-                  if row["model"] == m and row["supported"] and row["common"]["n"] > 0]
+    for i, m in enumerate(shown):
+        values = [row["common"]["mean_abs"] for rm in runs for row in rm.summary if row["model"] == m]
         if values:
             ax.scatter(i + rng.uniform(-0.12, 0.12, len(values)), values, s=16, color=BLUE, alpha=0.8)
             ax.plot([i - 0.25, i + 0.25], [np.median(values)] * 2, color=INK, lw=2)
         name = MODEL_NAMES[m].split(" – ")
         ticks.append(f"{name[0]} – {name[1].split(' (')[0]}\n{len(values)} záznamů")
-    ax.set_xticks(range(5))
+    ax.set_xticks(range(len(shown)))
     ax.set_xticklabels(ticks, fontsize=7.5)
     ax.set_ylabel("průměrná |chyba| na společných bodech [min]")
-    ax.set_title("Porovnání modelů na stejných bodech v každém záznamu (čára = medián záznamů)", loc="left",
+    ax.set_title(f"Modely na stejných bodech a stejných {len(runs)} záznamech (čára = medián záznamů)", loc="left",
                  fontsize=10)
     ax.set_ylim(bottom=0)
     return fw.save(fig, "modely_porovnani", "Porovnání modelů na společných validačních bodech")
@@ -284,16 +298,16 @@ def model_comparison(fw: FigureWriter, res) -> str:
 
 # ---------------------------------------------------------------- spectral similarity
 GROUPS = [
-    ("nezávisle potvrzené (ručně, ruční integrace, IS ručně)", BLUE, "o"),
-    ("vybrané podle shody (automatické body a IS) – kruhové", ORANGE, "s"),
+    ("nezávislé (ručně zadané RT, ruční integrace)", BLUE, "o"),
+    ("vybrané podle shody (automatické a potvrzené návrhy, IS) – kruhové", ORANGE, "s"),
     ("nepřijaté (nejisté, konkurenční, nesplnily kritéria, zamítnuté)", AQUA, "^"),
 ]
 
 
 def _group_of(row: dict) -> int:
-    if row["independent"] and row["category"] != "potvrzená neshoda (různé látky)":
+    if row["independent"] and row["category"] != STATUS_LABELS["non_match"]:
         return 0
-    if row["category"].startswith(("automatický", "IS – automaticky")):
+    if row["category"].startswith(("automatický", "IS – automaticky", "ručně potvrzený návrh", "IS – ručně potvrzený")):
         return 1
     return 2
 
@@ -338,7 +352,8 @@ def similarity_scatter(fw: FigureWriter, res, x_key: str, x_label: str, name: st
     ax.set_xlabel(x_label)
     ax.set_ylabel("shoda spekter (0–1)")
     ax.set_title(caption, loc="left", fontsize=10)
-    ax.legend(fontsize=7, loc="lower left")
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(fontsize=7, loc="lower left")
     return fw.save(fig, name, caption)
 
 

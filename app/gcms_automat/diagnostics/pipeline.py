@@ -10,10 +10,10 @@ import numpy as np
 
 from ..analysis.cdf import Run
 from ..analysis.params import AnalysisParams
-from .drift_models import MODELS, RunModels, evaluate_run
+from .drift_models import MODELS, RunModels, evaluate_run, fit_model
 from .matching import (STATUS_LABELS, USED_FOR_DRIFT, Decision, ISResult, LandmarkResult, ManualRecord, Pair,
-                       ReferenceEligibility, find_reference_is, locate_is, manual_integration_pairs,
-                       match_landmarks, reference_eligibility)
+                       ReferenceEligibility, check_decision, decision_key, find_reference_is, locate_is,
+                       manual_integration_pairs, match_landmarks, parse_key, reference_eligibility)
 from .order_sensitivity import OrderResult, run_order_sensitivity
 from .params import DiagnosticParams
 from .peaks import Detector, DPeak, suggest_reference
@@ -91,6 +91,13 @@ def analyse(inputs: Inputs, runs: list[Run], progress=print) -> Results:
     usable = [p.rt for p in ref_peaks if not p.is_co2]
     rt_range = (min(usable), max(usable)) if usable else (A.rt_min, A.rt_max)
     others = [n for n in names if n != reference]
+    decisions = dict(inputs.decisions)
+    for key in decisions:
+        parsed = parse_key(key)
+        if parsed is None:
+            warnings.append(f"Rozhodnutí {key}: neznámý formát klíče, nepoužito.")
+        elif parsed[2] != reference:
+            warnings.append(f"Rozhodnutí {key} patří k referenci {parsed[2]}, teď je reference {reference}: nepoužito.")
 
     # ---- Internal standard ----
     ref_is, is_results = None, {}
@@ -102,14 +109,26 @@ def analyse(inputs: Inputs, runs: list[Run], progress=print) -> Results:
         else:
             progress(f"Vnitřní standard: {ref_is.rt:.3f} min v referenci, hledám v ostatních záznamech…")
             for n in others:
-                is_results[n] = locate_is(det, ref_is, n, P, inputs.decisions.get(f"{n}|IS"))
+                key = decision_key(n, "is", ref_is)
+                d = decisions.get(key)
+                problem = check_decision(d, ref_is.rt, P.is_search_min) if d else None
+                if problem:
+                    warnings.append(f"Rozhodnutí {key}: {problem}, nepoužito.")
+                    d = None
+                is_results[n] = locate_is(det, ref_is, n, P, d)
+                # The IS decision also holds for the IS peak as a landmark (unless the
+                # analyst decided that landmark row separately).
+                lm_key = decision_key(n, "landmark", ref_is)
+                if d is not None and lm_key not in decisions:
+                    decisions[lm_key] = Decision(lm_key, d.action, d.proposed_rt, d.corrected_rt,
+                                                 "převzato z rozhodnutí u IS", d.date)
 
     # ---- Landmarks ----
     progress("Páruji orientační body s referencí…")
     eligibility = reference_eligibility(det, ref_peaks, P)
     landmarks = {}
     for n in others:
-        lr = match_landmarks(det, eligibility, n, P, inputs.decisions)
+        lr = match_landmarks(det, eligibility, n, P, decisions)
         for pair in lr.pairs:
             pair.is_internal_standard = ref_is is not None and pair.ref is ref_is
         landmarks[n] = lr
@@ -133,7 +152,7 @@ def analyse(inputs: Inputs, runs: list[Run], progress=print) -> Results:
     # ---- Independent evidence: the analyst's manual integration (D2) ----
     manual_pairs, notes = manual_integration_pairs(det, reference, inputs.manual, P)
     warnings.extend(notes)
-    external = external_validation(manual_pairs, models)
+    external = external_validation(manual_pairs, landmarks, is_results, rt_range, P)
 
     similarity_rows = build_similarity_rows(det, landmarks, is_results, manual_pairs, models, P)
 
@@ -146,26 +165,40 @@ def analyse(inputs: Inputs, runs: list[Run], progress=print) -> Results:
                    landmarks, models, manual_pairs, external, similarity_rows, order, warnings)
 
 
-def external_validation(pairs: list[Pair], models: dict[str, RunModels]) -> list[dict]:
-    """Errors of every fully fitted model on the analyst's manual-integration pairs.
+def external_validation(pairs: list[Pair], landmarks: dict[str, LandmarkResult], is_results: dict[str, ISResult],
+                        rt_range: tuple[float, float], P: DiagnosticParams) -> list[dict]:
+    """Errors of every model on the analyst's manual-integration pairs, out of sample.
 
-    These points were not chosen by this tool, so they test the models independently
-    of the landmark selection. e = f(t_s) - t_r [min]; extrapolated points flagged.
+    These points were not chosen by this tool. If the same reference peak is also a
+    landmark of that run, the models are refitted WITHOUT it (otherwise model E would
+    pass through it and show zero error). e = f(t_s) - t_r [min]; extrapolation flagged.
     """
     rows = []
     for p in pairs:
-        rm = models.get(p.run)
-        if rm is None:
+        lr = landmarks.get(p.run)
+        if lr is None:
             continue
+        used = lr.used()
+        rest = [q for q in used if q.ref is not p.ref]
+        ts = np.array([q.sample_rt for q in rest])
+        tr = np.array([q.ref.rt for q in rest])
+        isr = is_results.get(p.run)
+        is_delta = isr.pair.delta_rt if isr is not None and isr.pair is not None and \
+            isr.status in USED_FOR_DRIFT and isr.pair.ref is not p.ref else math.nan
+        full = {m: fit_model(m, np.array([q.sample_rt for q in used]), np.array([q.ref.rt for q in used]),
+                             is_delta, rt_range, P) for m in MODELS}
         for m in MODELS:
-            fitted = rm.models[m]
+            if not full[m].supported:
+                continue
+            fitted = full[m] if m == "A" else fit_model(m, ts, tr, is_delta, rt_range, P, check_support=False)
             if not fitted.supported:
                 continue
             t = np.array([p.sample_rt])
             rows.append({"run": p.run, "compound": p.reason.removeprefix("ruční integrace: "), "model": m,
                          "ref_rt": p.ref.rt, "sample_rt": p.sample_rt,
                          "error": float(fitted.correct(t)[0] - p.ref.rt),
-                         "extrapolated": bool(fitted.extrapolated(t)[0])})
+                         "extrapolated": bool(fitted.extrapolated(t)[0]),
+                         "landmark_left_out": len(rest) < len(used)})
     return rows
 
 
@@ -187,11 +220,19 @@ def possible_coelution(peak: DPeak | None, P: DiagnosticParams) -> bool | None:
 # independently of this tool's similarity criteria (only those can describe the
 # similarity of genuine corresponding peaks without circularity).
 def pair_category(p: Pair) -> tuple[str, bool]:
+    """(category, selected independently of this tool's similarity criteria).
+
+    A confirmed automatic proposal stays NOT independent: the analyst confirmed it, but
+    it was proposed because of its high similarity. Only pairs whose sample RT the
+    analyst entered, and manual-integration pairs, count as independent.
+    """
     if p.kind == "manual_integration":
         return "ruční integrace (nezávislá)", True
     if p.kind == "is":
-        if p.status in ("manual", "corrected"):
-            return "IS – ručně potvrzený", True
+        if p.status == "corrected":
+            return "IS – ručně zadaný", True
+        if p.status == "manual":
+            return "IS – ručně potvrzený návrh (vybrán podle shody)", False
         if p.status == "accepted":
             return "IS – automaticky (vybrán podle shody)", False
         if p.status == "ambiguous":
@@ -199,15 +240,19 @@ def pair_category(p: Pair) -> tuple[str, bool]:
         return "IS – konkurenční kandidát", False
     if p.status == "accepted":
         return "automatický orientační bod (vybrán podle shody)", False
-    if p.status in ("manual", "corrected"):
-        return "ručně potvrzená shoda", True
+    if p.status == "corrected":
+        return "ručně zadaná shoda", True
+    if p.status == "manual":
+        return "ručně potvrzený návrh (vybrán podle shody)", False
     return STATUS_LABELS[p.status], p.status == "non_match"
 
 
 def build_similarity_rows(det: Detector, landmarks: dict[str, LandmarkResult], is_results: dict[str, ISResult],
                           manual_pairs: list[Pair], models: dict[str, RunModels], P: DiagnosticParams) -> list[dict]:
     """One row per pair with similarity, raw and corrected dRT, S/N, area and purity."""
-    pairs: list[Pair] = [p for lr in landmarks.values() for p in lr.pairs] + list(manual_pairs)
+    # An IS that is also a landmark is listed once, as IS.
+    pairs: list[Pair] = [p for lr in landmarks.values() for p in lr.pairs
+                         if not (p.is_internal_standard and p.run in is_results)] + list(manual_pairs)
     for run, isr in is_results.items():
         if isr.pair is not None:
             pairs.append(isr.pair)

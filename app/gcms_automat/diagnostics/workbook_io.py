@@ -42,7 +42,7 @@ SKIPPED_ANALYSIS_KEYS = {"fill_replicates", "fill_min_snr", "fill_min_similarity
                          "alkane_min_molecular_ion_pct"}
 HEADER_FONT = Font(bold=True)
 INPUT_FILL = PatternFill("solid", fgColor="FFF7D6")   # cells the analyst fills in
-CDF_SUFFIXES = (".cdf", ".CDF")
+CDF_SUFFIX = ".cdf"   # compared case-insensitively (.CDF, .cdf, .Cdf)
 
 GUIDE_LINES = [
     "Diagnostika posunu RT a shody spekter – GC-MS Automat",
