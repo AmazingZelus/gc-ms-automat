@@ -8,3 +8,5 @@ __pycache__/
 exporty/
 logs/
 runtime/
+# Input workbook and data of the diagnostic tool (real measurements: never commit)
+diagnostika/

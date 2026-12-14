@@ -121,12 +121,14 @@ def copy_app(dest: Path) -> None:
     shutil.copytree(ROOT / "app", dest / "app",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.copy2(ROOT / "spustit.bat", dest / "spustit.bat")
+    shutil.copy2(ROOT / "diagnostika.bat", dest / "diagnostika.bat")
     shutil.copy2(ROOT / "README.md", dest / "README.md")
     if (ROOT / "LICENSE").exists():
         shutil.copy2(ROOT / "LICENSE", dest / "LICENSE")
-    # The start script must keep Windows line endings (CRLF).
-    if b"\r\n" not in (dest / "spustit.bat").read_bytes():
-        raise SystemExit("spustit.bat lost its CRLF line endings")
+    # The start scripts must keep Windows line endings (CRLF).
+    for bat in ("spustit.bat", "diagnostika.bat"):
+        if b"\r\n" not in (dest / bat).read_bytes():
+            raise SystemExit(f"{bat} lost its CRLF line endings")
 
 
 def precompile(dest: Path) -> None:

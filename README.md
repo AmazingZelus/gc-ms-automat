@@ -88,6 +88,18 @@ Aplikace se ukončí sama, když:
 
 Ukončit ji můžete i zavřením černého okna.
 
+## 7. Diagnostika posunu RT a shody spekter (samostatný nástroj)
+
+Pomocný nástroj pro výzkum: zjistí, jak moc a jak se posouvají retenční časy mezi měřeními, jak se liší shoda spekter odpovídajících si píků a jak citlivé je stávající zarovnání. **Hlavní aplikaci ani její výsledky nemění** a původní soubory .CDF jen čte.
+
+1. Dvakrát klikněte na **`diagnostika.bat`**. Poprvé vytvoří složku `diagnostika` se souborem `vstup.xlsx` a podsložkou `data`.
+2. Zkopírujte soubory .CDF do `diagnostika\data`.
+3. Otevřete `diagnostika\vstup.xlsx` (list **Návod**), vyplňte žluté buňky, které znáte: datum měření, série, vzorek, ošetření. Křížkem `x` označte referenci (bez označení se použije záznam s nejvyššími píky). Do listu **Vnitřní standard** napište přibližné RT IS v referenci (prázdné = bez IS). Sešit uložte a zavřete.
+4. Spusťte `diagnostika.bat` znovu. Výsledky jsou ve složce `exporty\diagnostika_<datum_čas>`: `zprava.html` (otevře se sama), `diagnostika_vysledky.xlsx`, obrázky a `reprodukovatelnost.json`.
+5. V listu **Rozhodnutí** ve `vstup.xlsx` zvolte u nejistých řádků (jsou nahoře) *potvrdit*, *zamítnout*, *není shoda* nebo *opravit* (pak napište správné RT). *Zamítnout* = shoda je nejistá; *není shoda* = jde o různé látky. Uložte, zavřete a spusťte znovu.
+
+Všechny prahy v listu **Parametry** jsou provizorní výchozí hodnoty, ne ověřené vědecké konstanty, a lze je měnit. Složka `diagnostika` obsahuje vaše měření: nedávejte ji do repozitáře ani nesdílejte veřejně.
+
 ## Řešení problémů
 
 | Problém | Co dělat |
